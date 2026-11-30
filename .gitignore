@@ -1,0 +1,4 @@
+bpf_*_bpfel.go
+bpf_*_bpfeb.go
+bpf_*_bpfel.o
+bpf_*_bpfeb.o
