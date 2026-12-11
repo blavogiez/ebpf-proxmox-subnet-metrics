@@ -3,13 +3,38 @@
 package main
 
 import (
+	"fmt"
 	"log"
 	"net"
-	"time"
+	"net/http"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
+
+type collector struct {
+	desc *prometheus.Desc
+	objs *bpfObjects
+}
+
+func (c collector) Describe(ch chan<- *prometheus.Desc) {
+	ch <- c.desc
+}
+
+func (c collector) Collect(ch chan<- prometheus.Metric) {
+	var key uint32
+	var count uint64
+	it := c.objs.PacketCount.Iterate() // reading ebpf map
+	for it.Next(&key, &count) {
+		name := "unknown"
+		if iface, err := net.InterfaceByIndex(int(key)); err == nil {
+			name = iface.Name
+		}
+		ch <- prometheus.MustNewConstMetric(c.desc, prometheus.CounterValue, float64(count), name, fmt.Sprint(key))
+	}
+}
 
 func main() {
 	objs := bpfObjects{}
@@ -18,7 +43,7 @@ func main() {
 	}
 	defer objs.Close()
 
-	iface, err := net.InterfaceByName("lo")
+	iface, err := net.InterfaceByName("vmbr0")
 	if err != nil {
 		log.Fatalf("Error while retrieving net interface : %v", err)
 	}
@@ -32,16 +57,17 @@ func main() {
 	}
 	defer linkIngress.Close()
 
-	key := uint32(iface.Index)
-	for {
-		time.Sleep(time.Second)
-		var count uint64
-		err= objs.PacketCount.Lookup(&key, &count)
-		if err != nil {
-			log.Printf("No value could be read : %v", err)
-			continue
-		}
-		log.Printf("Value for %s interface is %d", iface.Name, count)
+	prometheus.MustRegister(collector{
+		desc: prometheus.NewDesc("proxmox_ebpf_packets_total", "packets counted by tc ingress (POC)", []string{"interface", "ifindex"}, nil), 
+		objs: &objs,
+	})
+
+	mux:= http.NewServeMux()
+	mux.Handle("/metrics", promhttp.Handler())
+
+	log.Println("serving on /METRICS")
+	if err:=http.ListenAndServe(":9222", mux); err!=nil {
+		log.Fatalf("Couldnt start promhttp server : %v", err)
 	}
 
 }

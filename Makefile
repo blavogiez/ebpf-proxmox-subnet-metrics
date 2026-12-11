@@ -6,3 +6,8 @@ build:
 
 run:
 	go run -exec sudo .
+
+binary:
+	go build -o ebpf-proxmox-subnet-metrics .
+
+
