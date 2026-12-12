@@ -1,6 +1,12 @@
 all: 
 	$(MAKE) build && $(MAKE) run
 
+container-build:
+	docker build -t blavogiez/ebpf-proxmox-subnet-metrics .
+
+dev-run: 
+	INTERFACE=lo docker compose up -d --build
+
 build:
 	go generate .
 

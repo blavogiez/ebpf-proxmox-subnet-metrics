@@ -1,0 +1,16 @@
+services:
+  exporter:
+    build: .
+    image: ebpf-proxmox-subnet-metrics:test
+    container_name: ebpf-exporter
+    restart: unless-stopped
+    environment:
+      INTERFACE: ${INTERFACE:-vmbr0}
+    network_mode: host
+    ports:
+      - "9222:9222"
+    cap_drop:
+      - ALL
+    cap_add:
+      - BPF
+      - NET_ADMIN

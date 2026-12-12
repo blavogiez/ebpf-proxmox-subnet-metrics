@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
@@ -43,7 +44,11 @@ func main() {
 	}
 	defer objs.Close()
 
-	iface, err := net.InterfaceByName("vmbr0")
+	ifaceName := os.Getenv("INTERFACE")
+	if ifaceName == "" {
+		ifaceName = "vmbr0"
+	}
+	iface, err := net.InterfaceByName(ifaceName)
 	if err != nil {
 		log.Fatalf("Error while retrieving net interface : %v", err)
 	}
