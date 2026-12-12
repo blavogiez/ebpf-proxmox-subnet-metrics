@@ -1,0 +1,49 @@
+name: Build & push exporter image(CF calling )
+# https://github.com/blavogiez/openlatex.github.io/blob/global-release/.github/workflows/build-image.yml
+# cf https://github.com/blavogiez/openlatex.github.io/blob/global-release/.github/workflows/main-build-deploy.yml
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: build-exporter-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  services-to-build:
+    if: ${{ github.event_name != 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.neo.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      # CF reusing https://github.com/blavogiez/openlatex.github.io/blob/global-release/.github/workflows/main-build-deploy.yml
+      - uses: hellofresh/action-changed-files@v3
+        id: neo
+        with:
+          pattern: ^(?P<service>main\.go|bpf\.c|go\.mod|go\.sum|Dockerfile)$
+          default-patterns: |
+            main.go
+            bpf.c
+            go.mod
+            go.sum
+            Dockerfile
+
+  build-push:
+    needs: [services-to-build]
+    if: ${{ always() && (github.event_name == 'workflow_dispatch' || fromJson(needs.services-to-build.outputs.matrix).include[0]) }}
+    permissions:
+      contents: read
+      packages: write
+    uses: blavogiez/openlatex.github.io/.github/workflows/build-image.yml@global-release
+    with:
+      image-name: ebpf-proxmox-subnet-metrics
+      dockerfile: ./Dockerfile
+      context: .
+      changed: ${{ github.event_name == 'workflow_dispatch' || fromJson(needs.services-to-build.outputs.matrix).include[0] != null }}
+    secrets: inherit

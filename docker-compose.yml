@@ -1,7 +1,6 @@
 services:
   exporter:
-    build: .
-    image: ebpf-proxmox-subnet-metrics:test
+    image: ghcr.io/blavogiez/ebpf-proxmox-subnet-metrics:${IMAGE_TAG:-latest}
     container_name: ebpf-exporter
     restart: unless-stopped
     environment:
