@@ -5,7 +5,7 @@ container-build:
 	docker build -t blavogiez/ebpf-proxmox-subnet-metrics .
 
 dev-run: 
-	INTERFACE=lo docker compose up -d --build
+	INTERFACES=lo,vmbr0 docker compose up -d --build
 
 build:
 	go generate .

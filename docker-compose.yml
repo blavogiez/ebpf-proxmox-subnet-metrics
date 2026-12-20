@@ -4,7 +4,7 @@ services:
     container_name: ebpf-exporter
     restart: unless-stopped
     environment:
-      INTERFACE: ${INTERFACE:-vmbr0}
+      INTERFACES: ${INTERFACES:-vmbr0,prvvnet1,pubvnet1}
     network_mode: host
     ports:
       - "9222:9222"
