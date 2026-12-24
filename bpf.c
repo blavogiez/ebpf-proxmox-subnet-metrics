@@ -53,14 +53,14 @@ int tc_ingress(struct __sk_buff *skb) {
 	// if not present it means that the ip address is not meant to be tracked (=go userspace didnt specify it)
 	if(!packet_count_key) return TC_ACT_OK;
 
-	__u64 *count = bpf_map_lookup_elem(&packet_count, &packet_count_key);
+	__u64 *count = bpf_map_lookup_elem(&packet_count, packet_count_key);
 
 	if(count){
 		__sync_fetch_and_add(count, 1);
 	} else {
 		// insert = first val is 1
 		__u64 init_val = 1 ;
-		bpf_map_update_elem(&packet_count, &packet_count_key, &init_val, BPF_ANY);
+		bpf_map_update_elem(&packet_count, packet_count_key, &init_val, BPF_ANY);
 	}
 
 	return TC_ACT_OK;

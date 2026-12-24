@@ -3,10 +3,12 @@
 package main
 
 import (
+	"encoding/binary"
 	"fmt"
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 
@@ -17,8 +19,9 @@ import (
 )
 
 type collector struct {
-	desc *prometheus.Desc
-	objs *bpfObjects
+	desc             *prometheus.Desc
+	objs             *bpfObjects
+	subnetIdBindings map[uint32]string
 }
 
 func (c collector) Describe(ch chan<- *prometheus.Desc) {
@@ -30,11 +33,26 @@ func (c collector) Collect(ch chan<- prometheus.Metric) {
 	var count uint64
 	it := c.objs.PacketCount.Iterate() // reading ebpf map
 	for it.Next(&key, &count) {
-		name := "unknown"
-		if iface, err := net.InterfaceByIndex(int(key)); err == nil {
-			name = iface.Name
+		name, found := c.subnetIdBindings[uint32(key)]
+		if !found {
+			log.Printf("Could not find key %d", key)
 		}
 		ch <- prometheus.MustNewConstMetric(c.desc, prometheus.CounterValue, float64(count), name, fmt.Sprint(key))
+	}
+}
+
+func initLPMMap(objs *bpfObjects) {
+	prefix, err := netip.ParsePrefix("172.16.10.0/24")
+	if err != nil {
+		log.Fatalf("invalid cidr: %v", err)
+	}
+	ip4 := prefix.Addr().As4()
+	key := bpfIpv4LpmKey{
+		Prefixlen: uint32(prefix.Bits()),
+			Data:      binary.NativeEndian.Uint32(ip4[:]),
+	}
+	if err := objs.LpmFromUserspace.Put(&key, uint32(1)); err != nil {
+		log.Fatalf("lpm put failed: %v", err)
 	}
 }
 
@@ -44,6 +62,8 @@ func main() {
 		log.Fatalf("Error loading objects : %v", err)
 	}
 	defer objs.Close()
+	
+	initLPMMap(&objs)
 
 	//example of expected INTERFACES env :INTERFACES: "vmbr0,prvvnet1,pubvnet1"
 	var ifaceNamesList []string
@@ -66,10 +86,14 @@ func main() {
 		defer linkIngress.Close()
 	}
 
-	prometheus.MustRegister(collector{
-		desc: prometheus.NewDesc("proxmox_ebpf_packets_total", "packets counted by tc ingress (POC)", []string{"interface", "ifindex"}, nil),
-		objs: &objs,
-	})
+	var promcollector = collector{
+		desc:             prometheus.NewDesc("proxmox_ebpf_packets_total", "packets counted by tc ingress (POC)", []string{"interface", "ifindex"}, nil),
+		objs:             &objs,
+		subnetIdBindings: make(map[uint32]string),
+	}
+	// Poc for now, after the parameters will be from docker compose
+	promcollector.subnetIdBindings[1] = "172.16.10.0/24"
+	prometheus.MustRegister(promcollector)
 
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.Handler())
