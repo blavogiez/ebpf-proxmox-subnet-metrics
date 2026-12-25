@@ -1,10 +1,12 @@
 services:
   exporter:
-    image: ghcr.io/blavogiez/ebpf-proxmox-subnet-metrics:${IMAGE_TAG:-latest}
+    build: 
+      . 
+    # image: ghcr.io/blavogiez/ebpf-proxmox-subnet-metrics:${IMAGE_TAG:-latest}
     container_name: ebpf-exporter
     restart: unless-stopped
     environment:
-      INTERFACES: ${INTERFACES:-vmbr0,prvvnet1,pubvnet1}
+      INTERFACES: ${INTERFACES:-prvvnet1=192.168.10.0/24,pubvnet1=172.16.10.0/24}
     network_mode: host
     ports:
       - "9222:9222"
