@@ -100,7 +100,13 @@ func main() {
 	trackedInterfacesObjects := buildTrackedInterfacesObjects(os.Getenv("INTERFACES"))
 	initLPMeBPFMap(&objs, trackedInterfacesObjects)
 
+	// attached map so that we dont attach the same interface twice if the settings give the same interface (because an interface can have different subnets, this way we dont count the metrics twice for each interfface)
+	attached := make(map[string]bool)
 	for _, aTrackedInterface := range trackedInterfacesObjects {
+		if attached[aTrackedInterface.interface_name] {
+			continue
+		}
+		attached[aTrackedInterface.interface_name] = true
 		iface, err := net.InterfaceByName(aTrackedInterface.interface_name)
 		if err != nil {
 			log.Fatalf("Error while retrieving net interface : %v", err)
