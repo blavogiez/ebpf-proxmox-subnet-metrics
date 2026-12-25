@@ -41,8 +41,9 @@ func (c collector) Collect(ch chan<- prometheus.Metric) {
 		iface, found := c.trackedInterfaces[key]
 		if !found {
 			log.Printf("Could not find key %d", key)
+			continue
 		}
-		ch <- prometheus.MustNewConstMetric(c.desc, prometheus.CounterValue, float64(count), iface.interface_name, fmt.Sprint(key))
+		ch <- prometheus.MustNewConstMetric(c.desc, prometheus.CounterValue, float64(count), iface.interface_subnet, fmt.Sprint(key))
 	}
 }
 
@@ -59,6 +60,9 @@ func buildTrackedInterfacesObjects(interfacesString string) map[uint32]trackedIn
 		// for eBPF LPM (in kernelspace c program) we need an index key that needs to be a serial (1, 2, 3...). The map is just id = iface(name / subnet)
 		// see initLPM func to see how the map returned by this func is used later
 		parts := strings.Split(currentTrackedInterface, "=")
+		if len(parts) != 2 {
+			log.Fatalf("format of env INTERFACES is invalid (respect int1=ip1,int2=ip2...)")
+		}
 		trackedInterfacesObjects[uint32(map_key+1)] = trackedInterface{
 			interface_name:   parts[0],
 			interface_subnet: parts[1],
@@ -66,7 +70,6 @@ func buildTrackedInterfacesObjects(interfacesString string) map[uint32]trackedIn
 	}
 
 	return trackedInterfacesObjects
-
 }
 
 func initLPMeBPFMap(objs *bpfObjects, trackedInterfacesObjects map[uint32]trackedInterface) {
@@ -114,7 +117,7 @@ func main() {
 	}
 
 	var promcollector = collector{
-		desc:              prometheus.NewDesc("proxmox_ebpf_packets_total", "packets counted by tc ingress (POC)", []string{"interface", "ifindex"}, nil),
+		desc:              prometheus.NewDesc("proxmox_ebpf_packets_total", "packets counted by tc ingress (POC)", []string{"interface_subnet", "interface_lpm_index"}, nil),
 		objs:              &objs,
 		trackedInterfaces: trackedInterfacesObjects,
 	}
