@@ -19,9 +19,14 @@ import (
 )
 
 type collector struct {
-	desc             *prometheus.Desc
-	objs             *bpfObjects
-	subnetIdBindings map[uint32]string
+	desc              *prometheus.Desc
+	objs              *bpfObjects
+	trackedInterfaces map[uint32]trackedInterface
+}
+
+type trackedInterface struct {
+	interface_name   string
+	interface_subnet string
 }
 
 func (c collector) Describe(ch chan<- *prometheus.Desc) {
@@ -33,27 +38,53 @@ func (c collector) Collect(ch chan<- prometheus.Metric) {
 	var count uint64
 	it := c.objs.PacketCount.Iterate() // reading ebpf map
 	for it.Next(&key, &count) {
-		name, found := c.subnetIdBindings[uint32(key)]
+		iface, found := c.trackedInterfaces[key]
 		if !found {
 			log.Printf("Could not find key %d", key)
 		}
-		ch <- prometheus.MustNewConstMetric(c.desc, prometheus.CounterValue, float64(count), name, fmt.Sprint(key))
+		ch <- prometheus.MustNewConstMetric(c.desc, prometheus.CounterValue, float64(count), iface.interface_name, fmt.Sprint(key))
 	}
 }
 
-func initLPMMap(objs *bpfObjects) {
-	prefix, err := netip.ParsePrefix("172.16.10.0/24")
-	if err != nil {
-		log.Fatalf("invalid cidr: %v", err)
+func buildTrackedInterfacesObjects(interfacesString string) map[uint32]trackedInterface {
+	if interfacesString == "" {
+		log.Fatalf("No itnerfaces to track, exit ")
 	}
-	ip4 := prefix.Addr().As4()
-	key := bpfIpv4LpmKey{
-		Prefixlen: uint32(prefix.Bits()),
+
+	var ifaceObjectsList []string
+	ifaceObjectsList = strings.Split(interfacesString, ",")
+
+	trackedInterfacesObjects := make(map[uint32]trackedInterface)
+	for map_key, currentTrackedInterface := range ifaceObjectsList {
+		// for eBPF LPM (in kernelspace c program) we need an index key that needs to be a serial (1, 2, 3...). The map is just id = iface(name / subnet)
+		// see initLPM func to see how the map returned by this func is used later
+		parts := strings.Split(currentTrackedInterface, "=")
+		trackedInterfacesObjects[uint32(map_key+1)] = trackedInterface{
+			interface_name:   parts[0],
+			interface_subnet: parts[1],
+		}
+	}
+
+	return trackedInterfacesObjects
+
+}
+
+func initLPMeBPFMap(objs *bpfObjects, trackedInterfacesObjects map[uint32]trackedInterface) {
+	for id, element := range trackedInterfacesObjects {
+		prefix, err := netip.ParsePrefix(element.interface_subnet)
+		if err != nil {
+			log.Fatalf("invalid cidr: %v", err)
+		}
+		ip4 := prefix.Addr().As4()
+		key := bpfIpv4LpmKey{
+			Prefixlen: uint32(prefix.Bits()),
 			Data:      binary.NativeEndian.Uint32(ip4[:]),
+		}
+		if err := objs.LpmFromUserspace.Put(&key, id); err != nil {
+			log.Fatalf("lpm put failed: %v", err)
+		}
 	}
-	if err := objs.LpmFromUserspace.Put(&key, uint32(1)); err != nil {
-		log.Fatalf("lpm put failed: %v", err)
-	}
+
 }
 
 func main() {
@@ -62,16 +93,12 @@ func main() {
 		log.Fatalf("Error loading objects : %v", err)
 	}
 	defer objs.Close()
-	
-	initLPMMap(&objs)
+	//Interfaces are injected by the env. See example of expected INTERFACES env : INTERFACES=prvvnet1=192.168.10.0/24,pubvnet1=172.16.10.0/24
+	trackedInterfacesObjects := buildTrackedInterfacesObjects(os.Getenv("INTERFACES"))
+	initLPMeBPFMap(&objs, trackedInterfacesObjects)
 
-	//example of expected INTERFACES env :INTERFACES: "vmbr0,prvvnet1,pubvnet1"
-	var ifaceNamesList []string
-	ifaceNamesList = strings.Split(os.Getenv("INTERFACES"), ",")
-
-	for _, ifaceName := range ifaceNamesList {
-		ifaceName = strings.TrimSpace(ifaceName)
-		iface, err := net.InterfaceByName(ifaceName)
+	for _, aTrackedInterface := range trackedInterfacesObjects {
+		iface, err := net.InterfaceByName(aTrackedInterface.interface_name)
 		if err != nil {
 			log.Fatalf("Error while retrieving net interface : %v", err)
 		}
@@ -87,12 +114,10 @@ func main() {
 	}
 
 	var promcollector = collector{
-		desc:             prometheus.NewDesc("proxmox_ebpf_packets_total", "packets counted by tc ingress (POC)", []string{"interface", "ifindex"}, nil),
-		objs:             &objs,
-		subnetIdBindings: make(map[uint32]string),
+		desc:              prometheus.NewDesc("proxmox_ebpf_packets_total", "packets counted by tc ingress (POC)", []string{"interface", "ifindex"}, nil),
+		objs:              &objs,
+		trackedInterfaces: trackedInterfacesObjects,
 	}
-	// Poc for now, after the parameters will be from docker compose
-	promcollector.subnetIdBindings[1] = "172.16.10.0/24"
 	prometheus.MustRegister(promcollector)
 
 	mux := http.NewServeMux()
