@@ -13,6 +13,16 @@ struct ipv4_lpm_key {
         __u32 data;
 };
 
+struct flow_key {
+    __u32 src_subnet_id ; // id sent by lpm_from_userspace (if !found then its external)
+    __u32 dst_subnet_id ; // id sent by lpm_from_userspace (if !found then its external)
+} ;
+
+struct flow_data {
+    __u64 packets ;
+    __u64 bytes ;
+} ;
+
 // go userspace will inject the subnets that will be collected by this program
 struct {
         __uint(type, BPF_MAP_TYPE_LPM_TRIE);
@@ -22,16 +32,30 @@ struct {
         __uint(max_entries, 255);
 } lpm_from_userspace SEC(".maps");
 
-// its only a packet count PoC for now, it will be an extended struct later
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
-    __type(key, __u32); // ipv4_lpm_key value
-    __type(value, __u64); 
-    __uint(max_entries, 20); // max number of tracked / different subnets on the infra 
-} packet_count SEC(".maps");
+    __type(key, struct flow_key);
+    __type(value, struct flow_data); 
+    __uint(max_entries, 255); // max number of tracked src / dst packets
+} collected_data SEC(".maps");
 
 
 char __license[] SEC("license") = "Dual MIT/GPL";
+
+
+// returns the LPM subnet id for an ipv4 address that is given in go userspace (see INTERFACES in the docker compose env)
+// if not present in the settings map, it will be set to 0 as it is external/untracked 
+static __always_inline __u32 lookup_subnet_lpm_id(__u32 ip) {
+    struct ipv4_lpm_key key = {
+        .prefixlen = 32,
+        .data = ip,
+    };
+    __u32 *id = bpf_map_lookup_elem(&lpm_from_userspace, &key);
+    if (id) {
+        return *id;
+    }
+    return 0;
+}
 
 // see https://docs.ebpf.io/linux/program-context/__sk_buff/
 SEC("tc/ingress")
@@ -46,25 +70,24 @@ int tc_ingress(struct __sk_buff *skb) {
 
     if ((void *)(iph + 1) > data_end) return TC_ACT_OK;
 
-	// lookup key is the dest ip
-    struct ipv4_lpm_key lpm_lookup_key = {
-        .prefixlen = 32,
-        .data = iph->saddr,
+    struct flow_key collected_data_key = {
+        .src_subnet_id = lookup_subnet_lpm_id(iph->saddr),
+        .dst_subnet_id = lookup_subnet_lpm_id(iph->daddr),
     };
+    // if src and dest are both not tracked (id = 0) by go userspace then we wont collect it (as the packet is not in or to an interface we want to collect from)
+    if (collected_data_key.src_subnet_id==0 && collected_data_key.dst_subnet_id==0) return TC_ACT_OK;
 
-	// is the present packet targeting a subnet that is tracked by userspace ?
-	__u32 *packet_count_key = bpf_map_lookup_elem(&lpm_from_userspace, &lpm_lookup_key);
-	// if not present it means that the ip address is not meant to be tracked (=go userspace didnt specify it)
-	if(!packet_count_key) return TC_ACT_OK;
+	struct flow_data *collected_data_value = (struct flow_data*) bpf_map_lookup_elem(&collected_data, &collected_data_key);
 
-	__u64 *count = bpf_map_lookup_elem(&packet_count, packet_count_key);
-
-	if(count){
-		__sync_fetch_and_add(count, 1);
+	if(collected_data_value){
+		__sync_fetch_and_add(&collected_data_value->packets, 1);
+		__sync_fetch_and_add(&collected_data_value->bytes, skb->len);
 	} else {
-		// insert = first val is 1
-		__u64 init_val = 1 ;
-		bpf_map_update_elem(&packet_count, packet_count_key, &init_val, BPF_ANY);
+		struct flow_data init_val = {
+			.packets = 1,
+			.bytes = skb->len,
+		};
+		bpf_map_update_elem(&collected_data, &collected_data_key, &init_val, BPF_ANY);
 	}
 
 	return TC_ACT_OK;

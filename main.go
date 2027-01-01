@@ -136,5 +136,4 @@ func main() {
 	if err := http.ListenAndServe(":9222", mux); err != nil {
 		log.Fatalf("Couldnt start promhttp server : %v", err)
 	}
-
 }
