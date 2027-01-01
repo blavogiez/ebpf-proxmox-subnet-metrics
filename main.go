@@ -4,7 +4,6 @@ package main
 
 import (
 	"encoding/binary"
-	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -19,7 +18,8 @@ import (
 )
 
 type collector struct {
-	desc              *prometheus.Desc
+	packetsDesc       *prometheus.Desc
+	bytesDesc         *prometheus.Desc
 	objs              *bpfObjects
 	trackedInterfaces map[uint32]trackedInterface
 }
@@ -30,20 +30,39 @@ type trackedInterface struct {
 }
 
 func (c collector) Describe(ch chan<- *prometheus.Desc) {
-	ch <- c.desc
+	ch <- c.packetsDesc
+	ch <- c.bytesDesc
+}
+
+func (c collector) subnetName(id uint32) (string, bool) {
+	if id == 0 {
+		return "external", true
+	}
+	iface, found := c.trackedInterfaces[id]
+	if !found {
+		return "", false
+	}
+	return iface.interface_name, true
 }
 
 func (c collector) Collect(ch chan<- prometheus.Metric) {
-	var key uint32
-	var count uint64
-	it := c.objs.PacketCount.Iterate() // reading ebpf map
-	for it.Next(&key, &count) {
-		iface, found := c.trackedInterfaces[key]
-		if !found {
-			log.Printf("Could not find key %d", key)
+	var flowKey bpfFlowKey
+	var flowData bpfFlowData
+
+	it := c.objs.CollectedData.Iterate()
+	for it.Next(&flowKey, &flowData) {
+		src, ok := c.subnetName(flowKey.SrcSubnetId)
+		if !ok {
+			log.Printf("Could not find src key %d", flowKey.SrcSubnetId)
 			continue
 		}
-		ch <- prometheus.MustNewConstMetric(c.desc, prometheus.CounterValue, float64(count), iface.interface_subnet, fmt.Sprint(key))
+		dst, ok := c.subnetName(flowKey.DstSubnetId)
+		if !ok {
+			log.Printf("Could not find dst key %d", flowKey.DstSubnetId)
+			continue
+		}
+		ch <- prometheus.MustNewConstMetric(c.packetsDesc, prometheus.CounterValue, float64(flowData.Packets), src, dst)
+		ch <- prometheus.MustNewConstMetric(c.bytesDesc, prometheus.CounterValue, float64(flowData.Bytes), src, dst)
 	}
 }
 
@@ -123,7 +142,8 @@ func main() {
 	}
 
 	var promcollector = collector{
-		desc:              prometheus.NewDesc("proxmox_ebpf_packets_total", "packets counted by tc ingress (POC)", []string{"interface_subnet", "interface_lpm_index"}, nil),
+		packetsDesc:       prometheus.NewDesc("proxmox_ebpf_flow_packets_total", "packets counted by tc ingress per src/dst subnet pair", []string{"src_subnet", "dst_subnet"}, nil),
+		bytesDesc:         prometheus.NewDesc("proxmox_ebpf_flow_bytes_total", "bytes counted by tc ingress per src/dst subnet pair", []string{"src_subnet", "dst_subnet"}, nil),
 		objs:              &objs,
 		trackedInterfaces: trackedInterfacesObjects,
 	}
